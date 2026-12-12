@@ -56,12 +56,20 @@ def _detect_mediapipe(arr):
         from mediapipe.tasks import python as mpt
         from mediapipe.tasks.python import vision
         opts = vision.FaceLandmarkerOptions(
-            base_options=mpt.BaseOptions(model_asset_path=str(TASK_FILE)), num_faces=1)
+            base_options=mpt.BaseOptions(model_asset_path=str(TASK_FILE)),
+            num_faces=1,
+            min_face_detection_confidence=0.25,  # Hạ ngưỡng nhận diện để bắt tốt hơn khi đeo kính/thiếu sáng
+            min_face_presence_confidence=0.25,
+        )
         with vision.FaceLandmarker.create_from_options(opts) as det:
             res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(arr)))
         pts = res.face_landmarks[0] if res.face_landmarks else None
     else:  # FaceMesh (API cũ, không cần tải mô hình)
-        with mp.solutions.face_mesh.FaceMesh(static_image_mode=True, max_num_faces=1) as fm:
+        with mp.solutions.face_mesh.FaceMesh(
+            static_image_mode=True,
+            max_num_faces=1,
+            min_detection_confidence=0.25,  # Hạ từ 0.5 xuống 0.25 để không bị bỏ sót khuôn mặt
+        ) as fm:
             res = fm.process(arr)
         pts = res.multi_face_landmarks[0].landmark if res.multi_face_landmarks else None
     return None if pts is None else {k: (pts[i].x * w, pts[i].y * h) for k, i in MP_IDX.items()}
@@ -70,8 +78,10 @@ def _detect_mediapipe(arr):
 def _detect_opencv(arr):
     import cv2
     gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    gray = cv2.equalizeHist(gray)  # Cân bằng sáng tự động giúp nhận diện tốt hơn khi ngược sáng/lóa kính
     cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    faces = cascade.detectMultiScale(gray, 1.1, 5, minSize=(80, 80))
+    # Giảm minNeighbors từ 5 xuống 3 và minSize xuống (60, 60) để dễ bắt khuôn mặt hơn
+    faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=3, minSize=(60, 60))
     if len(faces) == 0:
         return None
     x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
