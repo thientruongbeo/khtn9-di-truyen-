@@ -4,5 +4,3 @@ scikit-learn>=1.3
 Pillow>=10.0
 opencv-python-headless>=4.8
 mediapipe>=0.10
-libgl1
-libglib2.0-0
