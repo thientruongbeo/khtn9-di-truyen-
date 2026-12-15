@@ -62,9 +62,11 @@ PHOTO_SKIP = {
     "albino": "sắc tố trong ảnh phụ thuộc ánh sáng, màu da, tóc nhuộm hoặc mũ, nên không đủ tin cậy.",
 }
 # Các tham số quyết định (chọn bằng mô phỏng, xem README):
-TEMPERATURE = 1.5      # làm mềm điểm số; 1.0 = điểm "thô" của mô hình, càng lớn càng gần đều giữa các nhóm
+TEMPERATURE = 1.43     # làm mềm điểm số; 1.0 = điểm "thô" của mô hình, càng lớn càng gần đều giữa các nhóm
+                       # (trước 1.5; giảm ~4,7% => độ dốc điểm số tăng ~4,9%, kết quả quyết đoán hơn một chút)
 CONTROL_WEIGHT = 3     # nhóm đối chứng có số mẫu huấn luyện gấp 3 mỗi nhóm khác: người bình thường vốn đông hơn nhiều
-MARGIN_MIN = 0.40      # nhóm tham chiếu phải hơn nhóm đối chứng ít nhất 40 điểm % mới gọi là "hơi nghiêng về"
+MARGIN_MIN = 0.38      # nhóm tham chiếu phải hơn nhóm đối chứng ít nhất 38 điểm % mới gọi là "hơi nghiêng về"
+                       # (trước 0.40; giảm 5%, chỉ đổi ngưỡng gắn nhãn, không đổi các % hiển thị)
 LEVEL_CUTS = (0.55, 0.70)   # chênh lệch < 0.55: mức thấp; < 0.70: trung bình; còn lại: cao
 
 
