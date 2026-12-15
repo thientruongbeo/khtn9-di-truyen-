@@ -7,7 +7,7 @@ import streamlit as st
 from PIL import Image
 
 from khtn9_knowledge import CONCEPTS, CONDITIONS, DISCLAIMER, KARYOTYPE, LIMITS, NEXT_STEPS
-from screening_model import CONTROL, GROUPS, demo_features, screen, train
+from screening_model import CONTROL, GROUPS, MARGIN_MIN, demo_features, normal_baseline, screen, train
 from vision_features import (FEATURE_INFO, MODEL_FEATURES, backend_status, draw_overlay, explain_error,
                              extract_features, prepare_image, render_demo, run_self_check)
 
@@ -29,7 +29,8 @@ padding:.7rem 1rem;color:#5A4630;font-size:.92rem;margin-bottom:1rem;}
 border-radius:999px;padding:.1rem .7rem;font-size:.82rem;margin-right:.35rem;}
 .bar-row{margin:.6rem 0;}
 .bar-top{display:flex;justify-content:space-between;gap:1rem;font-size:.92rem;margin-bottom:.2rem;}
-.bar{background:var(--card2);border-radius:8px;height:10px;overflow:hidden;}
+.bar{background:var(--card2);border-radius:8px;height:10px;overflow:hidden;position:relative;}
+.bar>i.tick{position:absolute;top:0;bottom:0;width:2px;background:var(--sand);}
 .bar>span{display:block;height:100%;border-radius:8px;background:var(--primary);}
 .bar.ref>span{background:var(--slate);}
 .sw{display:inline-block;width:40px;height:40px;border-radius:10px;border:1px solid var(--line);vertical-align:middle;margin-right:.5rem;}
@@ -55,13 +56,41 @@ def load_model():
     return train()
 
 
-def bars(probs):
+@st.cache_resource
+def load_baseline():
+    """Mức nền của khuôn mặt bình thường mô phỏng (ảnh thật / Demo); tính một lần cho mỗi lần chạy máy chủ."""
+    m = load_model()
+    return {False: normal_baseline(m), True: normal_baseline(m, demo=True)}
+
+
+def bars(probs, base=None):
+    """Thanh % tương đồng. Vạch nâu trên mỗi nhóm khác = mức nền (90% khuôn mặt bình thường mô phỏng thấp hơn vạch)."""
     rows = ""
     for gid, p in sorted(probs.items(), key=lambda kv: -kv[1]):
         cls = "bar ref" if gid == "control" else "bar"
+        tick = (f'<i class="tick" style="left:{base["other_p90"][gid] * 100:.1f}%"></i>'
+                if base and gid in base["other_p90"] else "")
         rows += (f'<div class="bar-row"><div class="bar-top"><span>{GROUPS[gid]}</span><b>{p * 100:.0f}%</b></div>'
-                 f'<div class="{cls}"><span style="width:{p * 100:.1f}%"></span></div></div>')
+                 f'<div class="{cls}"><span style="width:{p * 100:.1f}%"></span>{tick}</div></div>')
     return f'<div class="card">{rows}</div>'
+
+
+def explain_scores(base, rel, demo):
+    """Giải thích cách đọc các con số %: là điểm tương đồng mô phỏng, không phải xác suất hay chẩn đoán."""
+    names = "; ".join(f"{GROUPS[g].split(' (')[0]} ≤ {v * 100:.0f}%" for g, v in sorted(base["other_p90"].items(), key=lambda kv: -kv[1]))
+    caution = ("" if rel == "tốt" else " Ảnh lần này chưa lý tưởng nên các con số càng dễ lệch.")
+    return (
+        '<div class="card soft"><h4>Cách đọc các con số %</h4><ul class="tight">'
+        "<li>Mỗi % là <b>điểm tương đồng</b> giữa các chỉ số hình thái đo được và từng mẫu tham chiếu trong "
+        "<b>không gian đặc trưng mô phỏng</b> của ứng dụng; các nhóm cộng lại thành 100%. "
+        "Đó <b>không phải xác suất mắc bệnh</b> và không phải chẩn đoán.</li>"
+        f"<li><b>Mức nền:</b> khuôn mặt bình thường trong mô phỏng vẫn có % ở các nhóm khác. Với 90% khuôn mặt bình thường, "
+        f"nhóm đối chứng thường từ {base['control_p10'] * 100:.0f}% trở lên và các nhóm khác chỉ tới: {names}. "
+        "Vạch nâu trên thanh là mức nền đó" + ("." if not demo else " (cả Turner và bạch tạng đều được tính ở chế độ Demo).") + "</li>"
+        f"<li>Ứng dụng chỉ ghi “hơi nghiêng về” khi một nhóm hơn nhóm đối chứng ít nhất {MARGIN_MIN * 100:.0f} điểm %.</li>"
+        "<li>Góc chụp, khoảng cách, ánh sáng và đặc điểm cá nhân hay dân tộc (khe mắt xếch nhẹ, sống mũi thấp, mặt rộng, "
+        "mắt cách xa...) đều làm các tỷ lệ lệch mà không liên quan đến di truyền bệnh. Mô hình đã nới độ phân tán cho các "
+        "biến thiên này nhưng không loại bỏ hết được." + caution + "</li></ul></div>")
 
 
 def swatch(label, v):
@@ -69,14 +98,15 @@ def swatch(label, v):
     return f'<span class="swrow"><span class="sw" style="background:rgb({g},{g},{g})"></span>{label} {v:.2f}</span>'
 
 
-def feature_card(title, items, leaning=False):
+def feature_card(title, items, leaning=False, note=""):
     li = ""
     for c in items:
         arrow = "↑" if c["z"] > 0 else "↓"
         tail = (" – ủng hộ nhóm này" if c["contrib"] > 0 else " – đi ngược với nhóm này") if leaning else ""
         li += (f'<li><b>{FEATURE_INFO[c["feature"]]}</b>: {c["value"]:.3f} (đối chứng {c["control"]:.3f}; '
                f'{arrow} {abs(c["z"]):.1f} độ lệch chuẩn){tail}</li>')
-    st.markdown(f'<div class="card"><h4>{title}</h4><ul>{li}</ul></div>', unsafe_allow_html=True)
+    note_html = f'<div class="muted" style="margin-top:.5rem">{note}</div>' if note else ""
+    st.markdown(f'<div class="card"><h4>{title}</h4><ul>{li}</ul>{note_html}</div>', unsafe_allow_html=True)
 
 
 def show_failure(r):
@@ -106,6 +136,7 @@ def analyze(img, lm=None):
     demo, rel = r["demo"], r["reliability"]
     res = screen(load_model(), r["features"], demo=demo, reliability=rel)
     stt, best, p = res["status"], res["best"], res["probs"]
+    base = load_baseline()[demo]
 
     left, right = st.columns([1, 1.15])
     left.image(draw_overlay(img, r["lm"]), caption="Điểm mốc và trục mặt")
@@ -128,10 +159,12 @@ def analyze(img, lm=None):
     else:
         title = f"Hơi nghiêng về: {GROUPS[best]}"
         body = (f"Mức tương đồng: <b>{res['level']}</b> ({p[best] * 100:.0f}% so với đối chứng {p['control'] * 100:.0f}%). "
+                f"Mức nền của nhóm này ở người bình thường mô phỏng là ≤ {base['other_p90'][best] * 100:.0f}%. "
                 "Đây là độ giống với mẫu mô phỏng, không phải xác suất mắc bệnh.")
     right.markdown(f'<div class="card"><h4>{title}</h4><span class="muted">{body}</span></div>', unsafe_allow_html=True)
     if stt != "unreliable":
-        right.markdown(bars(p), unsafe_allow_html=True)
+        right.markdown(bars(p, base), unsafe_allow_html=True)
+        right.markdown(explain_scores(base, rel, demo), unsafe_allow_html=True)
     if res["skipped"]:
         names = "; ".join(f"{GROUPS[g]} ({why})" for g, why in res["skipped"].items())
         right.markdown(f'<div class="muted">Không chấm điểm từ ảnh thật: {names}</div>', unsafe_allow_html=True)
@@ -140,11 +173,15 @@ def analyze(img, lm=None):
         st.markdown(f'<div class="note">{msg}</div>', unsafe_allow_html=True)
 
     if stt == "leaning":
-        feature_card("Đặc trưng đóng góp nhiều nhất", res["contributions"], leaning=True)
+        feature_card("Đặc trưng đóng góp nhiều nhất", res["contributions"], leaning=True,
+                     note="Các chỉ số này cùng góp vào điểm tương đồng; chúng cũng có thể lệch vì góc chụp hoặc đặc điểm cá nhân, "
+                          "nên hãy chụp lại vài lần ở tư thế thẳng trước khi nhận xét.")
     else:
         dev = [d for d in res["deviations"] if abs(d["z"]) >= 1.5]
         if dev:
-            feature_card("Chỉ số lệch nhiều nhất so với mẫu đối chứng", dev)
+            feature_card("Chỉ số lệch nhiều nhất so với mẫu đối chứng", dev,
+                         note="Lệch ở một hai chỉ số là bình thường: có thể do góc chụp, khoảng cách hoặc đặc điểm cá nhân, "
+                              "không có nghĩa là nghiêng về nhóm nào.")
 
     f = r["features"]
     st.markdown('<div class="card"><h4>Sắc độ minh họa</h4>'
@@ -187,6 +224,9 @@ with tab1:
         img, lm = render_demo(demo_features(gid, inten, int(seed)))
         st.caption("Ảnh demo được vẽ từ chính các giá trị tham chiếu, nên chế độ này chỉ kiểm tra đường xử lý, "
                    "không đo độ chính xác của mô hình. Ở chế độ này cả Turner và bạch tạng đều được chấm điểm.")
+        if gid == "turner":
+            st.caption("Với Turner, dấu hiệu chính không nằm trên khuôn mặt nên kết quả thường là “không nổi trội”. "
+                       "Đó là chủ ý: ảnh mặt không đủ để nhận ra hội chứng này.")
     elif st.checkbox("Tôi xác nhận ảnh là của mình (hoặc đã được người trong ảnh/người giám hộ đồng ý) "
                      "và hiểu đây chỉ là mô phỏng học tập."):
         st.caption("Gợi ý chụp: nhìn thẳng, mặt ngang tầm mắt ống kính, ánh sáng đều hai bên, cả đầu nằm trong khung, "

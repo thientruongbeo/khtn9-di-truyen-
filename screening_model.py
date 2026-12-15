@@ -3,8 +3,9 @@
 LƯU Ý QUAN TRỌNG
 - Huấn luyện trên dữ liệu TỔNG HỢP sinh từ các giá trị tham chiếu bên dưới (do người viết đặt theo mô tả
   trong bài học) – KHÔNG phải số liệu lâm sàng. Đầu ra là "mức tương đồng", không phải xác suất mắc bệnh.
-- Giá trị CONTROL được hiệu chỉnh theo mô hình khuôn mặt chuẩn của MediaPipe (điểm neo, không phải trung bình
-  dân số). Hãy hiệu chỉnh lại bằng dữ liệu của bạn nếu muốn dùng nghiêm túc: train_from_csv("du_lieu.csv").
+- CONTROL là điểm neo lấy từ mô hình khuôn mặt chuẩn của MediaPipe, KHÔNG phải trung bình của một dân tộc hay lứa tuổi nào.
+  Sự khác biệt giữa người với người, giữa các dân tộc và giữa các điều kiện chụp được đưa vào độ phân tán SD (xem SD_POP).
+  Hãy hiệu chỉnh lại bằng số đo của lớp bạn (đã đồng ý) nếu muốn sát hơn: xem README, mục "Hiệu chỉnh cho lớp của bạn".
 """
 from __future__ import annotations
 
@@ -31,9 +32,17 @@ GROUPS = {
 CONTROL = dict(eye_ratio=0.411, eye_slant=1.7, mouth_ratio=0.320, mouth_open=0.030, lower_face=0.414,
                face_aspect=0.868, asym=0.030, mouth_tilt=0.020, hair_contrast=-0.40, eye_contrast=-0.40,
                skin_bright=0.62)
-SD = dict(eye_ratio=0.025, eye_slant=2.5, mouth_ratio=0.030, mouth_open=0.015, lower_face=0.030,
-          face_aspect=0.050, asym=0.025, mouth_tilt=0.020, hair_contrast=0.15, eye_contrast=0.12,
-          skin_bright=0.06)
+# Độ phân tán gồm HAI phần độc lập (cộng theo phương sai):
+#  - SD_PERSON: khác biệt tự nhiên giữa người với người ở cùng điều kiện chụp;
+#  - SD_POP:    khác biệt do dân tộc/lứa tuổi và điều kiện chụp (góc, khoảng cách, ống kính) mà điểm neo CONTROL
+#               (lấy từ mô hình chuẩn của MediaPipe) không phản ánh được. Sắc tố không dùng cho ảnh thật nên SD_POP = 0.
+SD_PERSON = dict(eye_ratio=0.025, eye_slant=2.5, mouth_ratio=0.030, mouth_open=0.015, lower_face=0.030,
+                 face_aspect=0.050, asym=0.025, mouth_tilt=0.020, hair_contrast=0.15, eye_contrast=0.12,
+                 skin_bright=0.06)
+SD_POP = dict(eye_ratio=0.020, eye_slant=1.5, mouth_ratio=0.025, mouth_open=0.008, lower_face=0.020,
+              face_aspect=0.040, asym=0.010, mouth_tilt=0.008, hair_contrast=0.0, eye_contrast=0.0,
+              skin_bright=0.0)
+SD = {k: float(np.hypot(SD_PERSON[k], SD_POP[k])) for k in SD_PERSON}   # SD tổng, dùng cho huấn luyện và z-score
 
 # Mẫu tham chiếu = đối chứng + độ lệch minh hoạ (chưa kiểm chứng lâm sàng).
 DELTAS = {
@@ -52,20 +61,21 @@ PHOTO_SKIP = {
     "turner": "dấu hiệu chính (cổ ngắn, vóc dáng, phát triển giới tính) không nằm trên khuôn mặt.",
     "albino": "sắc tố trong ảnh phụ thuộc ánh sáng, màu da, tóc nhuộm hoặc mũ, nên không đủ tin cậy.",
 }
-TEMPERATURE = 2.0
-# Nhóm tham chiếu phải hơn nhóm đối chứng ít nhất ngần này mới gọi là "nghiêng về". Chọn 0.30 từ mô phỏng:
-# ~4% người "đối chứng" bị nghiêng nhầm (đủ độ phân tán thực tế ~11%), vẫn nhận được ~80–87% mẫu tham chiếu.
-MARGIN_MIN = 0.30
-LEVEL_CUTS = (0.45, 0.60)
+# Các tham số quyết định (chọn bằng mô phỏng, xem README):
+TEMPERATURE = 1.5      # làm mềm điểm số; 1.0 = điểm "thô" của mô hình, càng lớn càng gần đều giữa các nhóm
+CONTROL_WEIGHT = 3     # nhóm đối chứng có số mẫu huấn luyện gấp 3 mỗi nhóm khác: người bình thường vốn đông hơn nhiều
+MARGIN_MIN = 0.40      # nhóm tham chiếu phải hơn nhóm đối chứng ít nhất 40 điểm % mới gọi là "hơi nghiêng về"
+LEVEL_CUTS = (0.55, 0.70)   # chênh lệch < 0.55: mức thấp; < 0.70: trung bình; còn lại: cao
 
 
-def synth_dataset(n=400, seed=7, spread=1.2):
+def synth_dataset(n=400, seed=7, spread=1.0):
     rng = np.random.default_rng(seed)
     X, y = [], []
     sd = np.array([SD[k] for k in MODEL_FEATURES]) * spread
     for gid, proto in PROTOTYPES.items():
-        X.append(rng.normal([proto[k] for k in MODEL_FEATURES], sd, (n, len(sd))))
-        y += [gid] * n
+        m = n * (CONTROL_WEIGHT if gid == "control" else 1)
+        X.append(rng.normal([proto[k] for k in MODEL_FEATURES], sd, (m, len(sd))))
+        y += [gid] * m
     X = np.vstack(X)
     for k in NON_NEG:
         j = MODEL_FEATURES.index(k)
@@ -101,7 +111,7 @@ def train_from_csv(path):
 def demo_features(gid, intensity=1.0, seed=0, noise=0.4):
     """Sinh đặc trưng cho ảnh demo: nội suy từ đối chứng tới mẫu tham chiếu + nhiễu."""
     rng = np.random.default_rng(seed)
-    f = {k: CONTROL[k] + intensity * (PROTOTYPES[gid][k] - CONTROL[k]) + rng.normal(0, SD[k] * noise)
+    f = {k: CONTROL[k] + intensity * (PROTOTYPES[gid][k] - CONTROL[k]) + rng.normal(0, SD_PERSON[k] * noise)
          for k in CONTROL}
     for k in NON_NEG:
         f[k] = max(f[k], 0.0)
@@ -156,3 +166,26 @@ def screen(model, feats, demo=False, reliability="tốt"):
                 for k in pool if abs(z[k]) > 4]
     return dict(probs=probs, skipped=skipped, best=best, status=status, level=level, margin=margin,
                 contributions=contributions, deviations=deviations, warnings=warnings, n_extreme=n_ext)
+
+
+def normal_baseline(model, demo=False, n=2000, seed=11):
+    """"Mức nền": với n khuôn mặt bình thường mô phỏng (đối chứng, biến thiên SD tổng) thì % đối chứng thường gặp
+    là bao nhiêu và % của từng nhóm khác thường chạm tới đâu (phân vị 90). Dùng cùng quy tắc với screen()."""
+    rng = np.random.default_rng(seed)
+    X = rng.normal([CONTROL[k] for k in MODEL_FEATURES], [SD[k] for k in MODEL_FEATURES], (n, len(MODEL_FEATURES)))
+    for k in NON_NEG:
+        X[:, MODEL_FEATURES.index(k)] = np.maximum(X[:, MODEL_FEATURES.index(k)], 0)
+    skipped = {} if demo else PHOTO_SKIP
+    if not demo:  # ảnh thật: sắc tố đặt về mức trung tính (giống screen)
+        for k in PIGMENT:
+            X[:, MODEL_FEATURES.index(k)] = CONTROL[k]
+    scaler, clf = model[0], model[-1]
+    classes = list(clf.classes_)
+    keep = [i for i, c in enumerate(classes) if c not in skipped]
+    lg = clf.decision_function(scaler.transform(X))[:, keep] / TEMPERATURE
+    P = np.exp(lg - lg.max(axis=1, keepdims=True))
+    P /= P.sum(axis=1, keepdims=True)
+    names = [classes[i] for i in keep]
+    return dict(control_median=float(np.median(P[:, names.index("control")])),
+                control_p10=float(np.percentile(P[:, names.index("control")], 10)),
+                other_p90={c: float(np.percentile(P[:, j], 90)) for j, c in enumerate(names) if c != "control"})

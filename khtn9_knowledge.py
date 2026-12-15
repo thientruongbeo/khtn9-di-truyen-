@@ -81,7 +81,9 @@ LIMITS = [
     "Tư thế, ánh sáng, biểu cảm, tuổi, giới và nguồn gốc dân tộc đều làm thay đổi tỷ lệ khuôn mặt; mỗi người mắc hội chứng cũng biểu hiện khác nhau.",
     "Nhiều dấu hiệu (cổ ngắn, vóc dáng, trí tuệ, tiếng khóc) nằm ngoài khuôn mặt nên không đo được ở đây.",
     "Với ảnh thật, hội chứng Turner và bệnh bạch tạng không được chấm điểm (dấu hiệu không nằm trên mặt hoặc phụ thuộc ánh sáng, màu da); hai nhóm này chỉ có ở chế độ Demo và tab Tra cứu.",
-    "Các giá trị đối chứng lấy từ mô hình khuôn mặt chuẩn của MediaPipe, chưa hiệu chỉnh theo dân số Việt Nam hay theo lứa tuổi, nên người bình thường vẫn có thể bị nghiêng nhầm (khoảng vài phần trăm trong mô phỏng).",
+    "Các giá trị đối chứng lấy từ mô hình khuôn mặt chuẩn của MediaPipe, không phải trung bình của một dân tộc hay lứa tuổi nào. Mô hình đã nới độ phân tán cho khác biệt giữa người với người và điều kiện chụp, nhưng người bình thường vẫn có thể bị “hơi nghiêng về” một nhóm (trong mô phỏng khoảng 1–3%, có thể gần 9% khi biến thiên rất lớn).",
+    "Một số đặc điểm bình thường ở nhiều dân tộc (như khe mắt xếch nhẹ, sống mũi thấp, mặt rộng) trùng với dấu hiệu tham chiếu của vài nhóm, nên kết quả dễ lệch hơn với những khuôn mặt này. Đây là hạn chế đã biết của mọi công cụ nhận dạng hình thái bằng ảnh.",
+    "Các % chỉ là điểm tương đồng trong không gian đặc trưng mô phỏng, cộng lại bằng 100%, không phải xác suất mắc bệnh. Người mắc các hội chứng này rất hiếm, nên ngay cả khi ứng dụng “hơi nghiêng về” một nhóm, khả năng đó chỉ là sai lệch của phép đo hoặc đặc điểm bình thường vẫn rất cao.",
     "Chỉ dùng ảnh của chính bạn hoặc ảnh người khác đã đồng ý; ảnh của trẻ em cần có sự đồng ý của người giám hộ. Ứng dụng không lưu ảnh.",
     "Không dùng kết quả để đánh giá, dán nhãn hay phân biệt đối xử với bất kỳ ai.",
 ]
