@@ -8,8 +8,8 @@ from PIL import Image
 
 from khtn9_knowledge import CONCEPTS, CONDITIONS, DISCLAIMER, KARYOTYPE, LIMITS, NEXT_STEPS
 from screening_model import CONTROL, GROUPS, demo_features, screen, train
-from vision_features import (FEATURE_INFO, MODEL_FEATURES, draw_overlay, extract_features,
-                             prepare_image, render_demo)
+from vision_features import (FEATURE_INFO, MODEL_FEATURES, backend_status, draw_overlay,
+                             extract_features, prepare_image, render_demo)
 
 st.set_page_config(page_title="Mô phỏng sàng lọc hình thái · KHTN 9", page_icon="🧬", layout="wide")
 
@@ -36,14 +36,21 @@ border-radius:999px;padding:.1rem .7rem;font-size:.82rem;margin-right:.35rem;}
 .swrow{display:inline-block;margin-right:1.2rem;font-size:.9rem;color:var(--muted);}
 .card ul{margin:.3rem 0 0 1.1rem;padding:0;}
 .card li{margin:.25rem 0;}
+.tag.ok{background:#E3EEE8;color:#2F5649;}
+.tag.mid{background:#F3EADD;color:#7A5A38;border-color:#E3D2BF;}
+.tag.low{background:#F1DFCC;color:#7A4A1F;border-color:#D9BC98;}
+.card ul.tight li{margin:.15rem 0;font-size:.9rem;}
 .stTabs [aria-selected="true"]{color:var(--primary);}
 .stButton>button{border-radius:10px;}
 </style>"""
 st.markdown(CSS, unsafe_allow_html=True)
 
 
+st.markdown(CSS, unsafe_allow_html=True)
+
 # Trên máy chủ công khai, đặt biến môi trường KHTN9_DEMO_ONLY=1 để tắt tải ảnh/camera (chỉ dùng ảnh demo).
 DEMO_ONLY = os.getenv("KHTN9_DEMO_ONLY", "0") == "1"
+REL_CLASS = {"tốt": "ok", "trung bình": "mid", "thấp": "low"}
 
 
 @st.cache_resource
@@ -65,44 +72,96 @@ def swatch(label, v):
     return f'<span class="swrow"><span class="sw" style="background:rgb({g},{g},{g})"></span>{label} {v:.2f}</span>'
 
 
+def feature_card(title, items, leaning=False):
+    li = ""
+    for c in items:
+        arrow = "↑" if c["z"] > 0 else "↓"
+        tail = (" – ủng hộ nhóm này" if c["contrib"] > 0 else " – đi ngược với nhóm này") if leaning else ""
+        li += (f'<li><b>{FEATURE_INFO[c["feature"]]}</b>: {c["value"]:.3f} (đối chứng {c["control"]:.3f}; '
+               f'{arrow} {abs(c["z"]):.1f} độ lệch chuẩn){tail}</li>')
+    st.markdown(f'<div class="card"><h4>{title}</h4><ul>{li}</ul></div>', unsafe_allow_html=True)
+
+
+def show_failure(r):
+    err = r.get("error")
+    st.markdown(f'<span class="tag low">Phương pháp: {r["method"]}</span>', unsafe_allow_html=True)
+    if err:
+        st.error("Không chạy được bộ đo điểm mốc MediaPipe, nên ứng dụng KHÔNG đưa ra kết quả "
+                 "(ứng dụng không dùng khuôn mẫu ước lượng thay thế vì sẽ cho kết quả sai).")
+        st.code(err)
+        hint = ("Thiếu thư viện hệ thống cho OpenCV: kiểm tra packages.txt (libgl1, libglib2.0-0) rồi Reboot app."
+                if ("libGL" in err or "libglib" in err) else
+                "Chưa cài mediapipe: kiểm tra requirements.txt rồi Reboot app."
+                if ("ModuleNotFound" in err or "No module" in err) else
+                "Không lấy được mô hình nhận diện: đặt tệp face_landmarker.task hợp lệ cạnh app.py (xem README)."
+                if ("face_landmarker" in err or "mô hình" in err) else "Mở mục Chẩn đoán kỹ thuật ở thanh bên để xem chi tiết.")
+        st.markdown(f'<div class="note">{hint}</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="note">Không tìm thấy khuôn mặt người thật trong ảnh. Hãy dùng ảnh chính diện, đủ sáng, '
+                    'thấy rõ cả khuôn mặt. Ảnh hoạt hình/nhân vật 3D không phù hợp.</div>', unsafe_allow_html=True)
+
+
 def analyze(img, lm=None):
-    feats, lm, method, notes = extract_features(img, lm)
-    if feats is None:
-        st.markdown(f'<div class="note">{notes[0]}</div>', unsafe_allow_html=True)
+    with st.spinner("Đang đo điểm mốc khuôn mặt (lần đầu có thể mất vài chục giây để tải mô hình)..."):
+        r = extract_features(img, lm)
+    if not r["ok"]:
+        show_failure(r)
         return
-    res = screen(load_model(), feats)
-    top, lvl = res["top"], res["level"]
+    demo, rel = r["demo"], r["reliability"]
+    res = screen(load_model(), r["features"], demo=demo, reliability=rel)
+    stt, best, p = res["status"], res["best"], res["probs"]
 
     left, right = st.columns([1, 1.15])
-    left.image(draw_overlay(img, lm), caption=f"Điểm mốc và trục mặt – phương pháp: {method}")
+    left.image(draw_overlay(img, r["lm"]), caption="Điểm mốc và trục mặt")
+    issues = "".join(f"<li>{m}</li>" for _, m in r["issues"])
     right.markdown(
-        f'<div class="card"><span class="tag">Nhóm tham chiếu gần nhất</span><h4>{GROUPS[top]}</h4>'
-        f'<span class="muted">Mức tương đồng: <b>{lvl}</b> ({res["probs"][top] * 100:.0f}%). '
-        f'Đây là độ giống với mẫu mô phỏng, không phải xác suất mắc bệnh.</span></div>', unsafe_allow_html=True)
-    right.markdown(bars(res["probs"]), unsafe_allow_html=True)
+        f'<div class="card"><span class="tag">Phương pháp: {r["method"]}</span>'
+        f'<span class="tag {REL_CLASS[rel]}">Độ tin cậy phép đo: {rel}</span>'
+        + (f'<ul class="tight" style="margin-top:.6rem">{issues}</ul>' if issues else "") + "</div>", unsafe_allow_html=True)
 
-    for msg in notes + res["warnings"]:
+    if stt == "unreliable":
+        title = "Chưa đủ điều kiện để so sánh"
+        body = ("Ảnh hoặc phép đo chưa đủ tin cậy nên ứng dụng không xếp hạng nhóm nào."
+                + (f" Có {res['n_extreme']} chỉ số lệch quá xa mẫu đối chứng (thường do đo sai)." if res["n_extreme"] >= 3 else ""))
+    elif stt == "control":
+        title, body = "Không có nhóm tham chiếu nào nổi trội", f"Nhóm đối chứng có mức tương đồng cao nhất ({p['control'] * 100:.0f}%)."
+    elif stt == "unclear":
+        title = "Chưa đủ cơ sở để nghiêng về nhóm nào"
+        body = (f"Gần nhất là {GROUPS[best]} ({p[best] * 100:.0f}%) so với đối chứng ({p['control'] * 100:.0f}%), "
+                "nhưng chênh lệch chưa đủ rõ.")
+    else:
+        title = f"Hơi nghiêng về: {GROUPS[best]}"
+        body = (f"Mức tương đồng: <b>{res['level']}</b> ({p[best] * 100:.0f}% so với đối chứng {p['control'] * 100:.0f}%). "
+                "Đây là độ giống với mẫu mô phỏng, không phải xác suất mắc bệnh.")
+    right.markdown(f'<div class="card"><h4>{title}</h4><span class="muted">{body}</span></div>', unsafe_allow_html=True)
+    if stt != "unreliable":
+        right.markdown(bars(p), unsafe_allow_html=True)
+    if res["skipped"]:
+        names = "; ".join(f"{GROUPS[g]} ({why})" for g, why in res["skipped"].items())
+        right.markdown(f'<div class="muted">Không chấm điểm từ ảnh thật: {names}</div>', unsafe_allow_html=True)
+
+    for msg in r["notes"] + res["warnings"]:
         st.markdown(f'<div class="note">{msg}</div>', unsafe_allow_html=True)
 
-    items = ""
-    for c in res["contributions"]:
-        arrow = "↑" if c["z"] > 0 else "↓"
-        stance = "ủng hộ" if c["contrib"] > 0 else "đi ngược với"
-        items += (f'<li><b>{FEATURE_INFO[c["feature"]]}</b>: {c["value"]:.3f} (đối chứng {c["control"]:.3f}; '
-                  f'{arrow} {abs(c["z"]):.1f} độ lệch chuẩn) – {stance} nhóm này</li>')
-    st.markdown(f'<div class="card"><h4>Đặc trưng đóng góp nhiều nhất</h4><ul>{items}</ul></div>', unsafe_allow_html=True)
+    if stt == "leaning":
+        feature_card("Đặc trưng đóng góp nhiều nhất", res["contributions"], leaning=True)
+    else:
+        dev = [d for d in res["deviations"] if abs(d["z"]) >= 1.5]
+        if dev:
+            feature_card("Chỉ số lệch nhiều nhất so với mẫu đối chứng", dev)
 
+    f = r["features"]
     st.markdown('<div class="card"><h4>Sắc độ minh họa</h4>'
-                + swatch("Da", feats["skin_bright"]) + swatch("Tóc", feats["hair_bright"])
-                + swatch("Mống mắt", feats["eye_bright"])
-                + '<div class="muted" style="margin-top:.5rem">Độ sáng thay đổi theo ánh sáng và màu da, '
-                  'nên mô hình chỉ dùng độ tương phản giữa các vùng.</div></div>', unsafe_allow_html=True)
+                + swatch("Da", f["skin_bright"]) + swatch("Vùng trên trán", f["hair_bright"]) + swatch("Mống mắt", f["eye_bright"])
+                + '<div class="muted" style="margin-top:.5rem">Độ sáng thay đổi theo ánh sáng, màu da, tóc/mũ; '
+                  + ("ở chế độ Demo các giá trị này được dùng để chấm điểm bạch tạng." if demo else
+                     "với ảnh thật chúng chỉ để minh họa và không dùng để chấm điểm.") + '</div></div>', unsafe_allow_html=True)
 
     with st.expander("Bảng đặc trưng đo được"):
-        st.dataframe([{"Đặc trưng": FEATURE_INFO[k], "Giá trị đo": round(feats[k], 3),
+        st.dataframe([{"Đặc trưng": FEATURE_INFO[k], "Giá trị đo": round(f[k], 3),
                        "Mẫu đối chứng": CONTROL[k]} for k in MODEL_FEATURES], hide_index=True)
 
-    st.markdown(f'<div class="card soft"><h4>Bước tiếp theo</h4>{NEXT_STEPS[lvl]}'
+    st.markdown(f'<div class="card soft"><h4>Bước tiếp theo</h4>{NEXT_STEPS[stt]}'
                 f'<div class="muted" style="margin-top:.5rem">{KARYOTYPE}</div></div>', unsafe_allow_html=True)
 
 
@@ -114,7 +173,10 @@ st.markdown('<p class="muted">KHTN 9 – Kết nối tri thức · Bài 46: Đ�
 with st.sidebar:
     st.markdown("### Lưu ý")
     st.markdown(f'<div class="note">{DISCLAIMER}</div>', unsafe_allow_html=True)
-    st.caption("Ảnh chỉ được xử lý tạm trong bộ nhớ của máy chủ chạy ứng dụng (khi chạy cục bộ là máy của bạn) và không được lưu lại.")
+    st.caption("Ảnh chỉ được xử lý tạm trong bộ nhớ của máy chủ chạy ứng dụng "
+               "(khi chạy cục bộ là máy của bạn) và không được lưu lại.")
+    with st.expander("Chẩn đoán kỹ thuật"):
+        st.json(backend_status())
 
 tab1, tab2, tab3 = st.tabs(["Sàng lọc mô phỏng", "Tra cứu KHTN 9", "Giới hạn và lưu ý"])
 
@@ -128,10 +190,12 @@ with tab1:
         inten = c2.slider("Mức biểu hiện", 0.0, 1.0, 1.0, 0.05)
         seed = c3.number_input("Hạt giống ngẫu nhiên", 0, 9999, 1)
         img, lm = render_demo(demo_features(gid, inten, int(seed)))
-        st.caption("Ảnh demo được vẽ từ chính các giá trị tham chiếu, nên chế độ này chỉ kiểm tra "
-                   "đường xử lý, không đo độ chính xác của mô hình.")
+        st.caption("Ảnh demo được vẽ từ chính các giá trị tham chiếu, nên chế độ này chỉ kiểm tra đường xử lý, "
+                   "không đo độ chính xác của mô hình. Ở chế độ này cả Turner và bạch tạng đều được chấm điểm.")
     elif st.checkbox("Tôi xác nhận ảnh là của mình (hoặc đã được người trong ảnh/người giám hộ đồng ý) "
                      "và hiểu đây chỉ là mô phỏng học tập."):
+        st.caption("Gợi ý chụp: nhìn thẳng, mặt ngang tầm mắt ống kính, ánh sáng đều hai bên, cả đầu nằm trong khung, "
+                   "tóc không che trán, không kính/khẩu trang/mũ, miệng ngậm tự nhiên.")
         if src == "Tải ảnh lên":
             up = st.file_uploader("Ảnh chính diện, đủ sáng, thấy rõ cả khuôn mặt", type=["png", "jpg", "jpeg", "webp"])
             img = prepare_image(Image.open(up)) if up else None

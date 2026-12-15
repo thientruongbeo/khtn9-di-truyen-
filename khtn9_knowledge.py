@@ -68,17 +68,20 @@ KARYOTYPE = ("Karyotype (nhiễm sắc thể đồ) là ảnh sắp xếp các N
              "giúp phát hiện thừa/thiếu NST (như Down, Turner) hoặc mất/chuyển đoạn lớn (như Cri-du-chat).")
 
 NEXT_STEPS = {
-    "thấp": "Không có nhóm tham chiếu nào nổi trội. Điều này không khẳng định ai đó “bình thường” hay “có bệnh”.",
-    "trung bình": "Có vài đặc trưng nghiêng về một nhóm tham chiếu nhưng chưa rõ. Hãy thử ảnh chính diện, đủ sáng hơn; "
-                  "nếu có băn khoăn thật về sức khỏe hay phát triển của trẻ, hãy hỏi bác sĩ nhi khoa.",
-    "cao": "Nhiều đặc trưng cùng nghiêng về một nhóm tham chiếu. Đây vẫn chỉ là mô phỏng. Nếu có lo ngại thật, hãy gặp "
-           "bác sĩ để được tư vấn di truyền và chỉ định xét nghiệm karyotype; không tự kết luận qua ảnh.",
+    "control": "Không có nhóm tham chiếu nào nổi trội. Điều này không khẳng định ai đó “bình thường” hay “có bệnh”.",
+    "unclear": "Có vài chỉ số hơi lệch nhưng chưa đủ cơ sở để nghiêng về nhóm nào. Hãy chụp lại ảnh chính diện, đủ sáng; "
+               "nếu có băn khoăn thật về sức khỏe hay phát triển của trẻ, hãy hỏi bác sĩ nhi khoa.",
+    "unreliable": "Ảnh chưa đủ điều kiện nên ứng dụng không so sánh với nhóm nào. Hãy chụp lại theo gợi ý ở trên.",
+    "leaning": "Một số chỉ số cùng nghiêng về một nhóm tham chiếu. Đây vẫn chỉ là mô phỏng học tập, có thể sai. "
+               "Nếu có lo ngại thật, hãy gặp bác sĩ để được tư vấn di truyền và chỉ định xét nghiệm karyotype; không tự kết luận qua ảnh.",
 }
 
 LIMITS = [
     "Mô hình huấn luyện trên dữ liệu tổng hợp từ mô tả trong bài học, không phải ảnh bệnh nhân thật, nên chưa có độ chính xác lâm sàng.",
     "Tư thế, ánh sáng, biểu cảm, tuổi, giới và nguồn gốc dân tộc đều làm thay đổi tỷ lệ khuôn mặt; mỗi người mắc hội chứng cũng biểu hiện khác nhau.",
     "Nhiều dấu hiệu (cổ ngắn, vóc dáng, trí tuệ, tiếng khóc) nằm ngoài khuôn mặt nên không đo được ở đây.",
+    "Với ảnh thật, hội chứng Turner và bệnh bạch tạng không được chấm điểm (dấu hiệu không nằm trên mặt hoặc phụ thuộc ánh sáng, màu da); hai nhóm này chỉ có ở chế độ Demo và tab Tra cứu.",
+    "Các giá trị đối chứng lấy từ mô hình khuôn mặt chuẩn của MediaPipe, chưa hiệu chỉnh theo dân số Việt Nam hay theo lứa tuổi, nên người bình thường vẫn có thể bị nghiêng nhầm (khoảng vài phần trăm trong mô phỏng).",
     "Chỉ dùng ảnh của chính bạn hoặc ảnh người khác đã đồng ý; ảnh của trẻ em cần có sự đồng ý của người giám hộ. Ứng dụng không lưu ảnh.",
     "Không dùng kết quả để đánh giá, dán nhãn hay phân biệt đối xử với bất kỳ ai.",
 ]

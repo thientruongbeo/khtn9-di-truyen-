@@ -1,10 +1,10 @@
 """screening_model.py – Mô hình chấm điểm MỨC ĐỘ TƯƠNG ĐỒNG (mô phỏng giáo dục).
 
 LƯU Ý QUAN TRỌNG
-- Mô hình được huấn luyện trên dữ liệu TỔNG HỢP, sinh từ các giá trị tham chiếu bên dưới
-  (mô tả theo tinh thần SGK, do người viết đặt ra) – KHÔNG phải số liệu lâm sàng.
-- Đầu ra là "mức tương đồng với mẫu tham chiếu", không phải xác suất mắc bệnh.
-- Có thể huấn luyện lại bằng dữ liệu của bạn: train_from_csv("du_lieu.csv").
+- Huấn luyện trên dữ liệu TỔNG HỢP sinh từ các giá trị tham chiếu bên dưới (do người viết đặt theo mô tả
+  trong bài học) – KHÔNG phải số liệu lâm sàng. Đầu ra là "mức tương đồng", không phải xác suất mắc bệnh.
+- Giá trị CONTROL được hiệu chỉnh theo mô hình khuôn mặt chuẩn của MediaPipe (điểm neo, không phải trung bình
+  dân số). Hãy hiệu chỉnh lại bằng dữ liệu của bạn nếu muốn dùng nghiêm túc: train_from_csv("du_lieu.csv").
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from vision_features import FEATURE_INFO, MODEL_FEATURES
+from vision_features import FEATURE_INFO, MODEL_FEATURES, PIGMENT
 
 GROUPS = {
     "control": "Nhóm đối chứng (không nổi trội dấu hiệu nào)",
@@ -26,26 +26,37 @@ GROUPS = {
     "albino": "Bệnh bạch tạng",
 }
 
-# Giá trị trung bình của nhóm đối chứng và độ phân tán chung (đơn vị của từng đặc trưng).
-CONTROL = dict(eye_ratio=0.44, eye_slant=5.0, mouth_ratio=0.36, mouth_open=0.020, lower_face=0.35,
-               face_aspect=0.80, asym=0.030, mouth_tilt=0.020, hair_contrast=-0.40, eye_contrast=-0.40,
+# Điểm neo đối chứng = số đo trên mô hình khuôn mặt chuẩn của MediaPipe (asym, mouth_tilt, mouth_open
+# lấy giá trị nền của người thật vì mô hình chuẩn đối xứng tuyệt đối); SD = độ phân tán ước lượng.
+CONTROL = dict(eye_ratio=0.411, eye_slant=1.7, mouth_ratio=0.320, mouth_open=0.030, lower_face=0.414,
+               face_aspect=0.868, asym=0.030, mouth_tilt=0.020, hair_contrast=-0.40, eye_contrast=-0.40,
                skin_bright=0.62)
-SD = dict(eye_ratio=0.025, eye_slant=2.0, mouth_ratio=0.030, mouth_open=0.012, lower_face=0.025,
-          face_aspect=0.040, asym=0.025, mouth_tilt=0.020, hair_contrast=0.12, eye_contrast=0.10,
+SD = dict(eye_ratio=0.025, eye_slant=2.5, mouth_ratio=0.030, mouth_open=0.015, lower_face=0.030,
+          face_aspect=0.050, asym=0.025, mouth_tilt=0.020, hair_contrast=0.15, eye_contrast=0.12,
           skin_bright=0.06)
 
-# Mẫu tham chiếu: chỉ ghi các đặc trưng khác đối chứng (giá trị minh hoạ, chưa kiểm chứng lâm sàng).
-PROTOTYPES = {
-    "control": CONTROL,
-    "down": {**CONTROL, "eye_ratio": 0.46, "eye_slant": 9.0, "mouth_ratio": 0.32,
-             "mouth_open": 0.045, "lower_face": 0.33, "face_aspect": 0.84},
-    "turner": {**CONTROL, "eye_ratio": 0.45, "eye_slant": 3.0, "lower_face": 0.31},
-    "cdc": {**CONTROL, "eye_ratio": 0.50, "eye_slant": 1.0, "lower_face": 0.31,
-            "face_aspect": 0.86, "asym": 0.04},
-    "cleft": {**CONTROL, "asym": 0.09, "mouth_tilt": 0.07, "mouth_ratio": 0.37, "mouth_open": 0.025},
-    "albino": {**CONTROL, "hair_contrast": 0.05, "eye_contrast": -0.22, "skin_bright": 0.80},
+# Mẫu tham chiếu = đối chứng + độ lệch minh hoạ (chưa kiểm chứng lâm sàng).
+DELTAS = {
+    "control": {},
+    "down": dict(eye_ratio=0.02, eye_slant=4.0, mouth_ratio=-0.04, mouth_open=0.025, lower_face=-0.02, face_aspect=0.04),
+    "turner": dict(eye_ratio=0.01, eye_slant=-1.5, lower_face=-0.04),
+    "cdc": dict(eye_ratio=0.06, eye_slant=-4.0, lower_face=-0.04, face_aspect=0.06, asym=0.01),
+    "cleft": dict(asym=0.06, mouth_tilt=0.05, mouth_ratio=0.01, mouth_open=0.005),
+    "albino": dict(hair_contrast=0.45, eye_contrast=0.18, skin_bright=0.18),
 }
+PROTOTYPES = {g: {k: CONTROL[k] + d.get(k, 0.0) for k in CONTROL} for g, d in DELTAS.items()}
 NON_NEG = ("mouth_open", "asym", "mouth_tilt")
+
+# Với ẢNH THẬT, hai nhóm này không được chấm điểm (chỉ có ở chế độ Demo) vì dữ liệu từ ảnh không đủ tin cậy.
+PHOTO_SKIP = {
+    "turner": "dấu hiệu chính (cổ ngắn, vóc dáng, phát triển giới tính) không nằm trên khuôn mặt.",
+    "albino": "sắc tố trong ảnh phụ thuộc ánh sáng, màu da, tóc nhuộm hoặc mũ, nên không đủ tin cậy.",
+}
+TEMPERATURE = 2.0
+# Nhóm tham chiếu phải hơn nhóm đối chứng ít nhất ngần này mới gọi là "nghiêng về". Chọn 0.30 từ mô phỏng:
+# ~4% người "đối chứng" bị nghiêng nhầm (đủ độ phân tán thực tế ~11%), vẫn nhận được ~80–87% mẫu tham chiếu.
+MARGIN_MIN = 0.30
+LEVEL_CUTS = (0.45, 0.60)
 
 
 def synth_dataset(n=400, seed=7, spread=1.2):
@@ -86,24 +97,51 @@ def demo_features(gid, intensity=1.0, seed=0, noise=0.4):
     return f
 
 
-def screen(model, feats, temperature=2.0):
+def screen(model, feats, demo=False, reliability="tốt"):
+    """Chấm điểm tương đồng.
+    status: 'control' (đối chứng cao nhất) | 'unclear' (chưa đủ cơ sở) | 'leaning' (hơi nghiêng về 1 nhóm)
+            | 'unreliable' (ảnh/phép đo không đủ điều kiện nên không so sánh).
+    """
     scaler, clf = model[0], model[-1]
-    x = scaler.transform([[feats[k] for k in MODEL_FEATURES]])
-    logit = clf.decision_function(x)[0] / temperature  # làm "mềm" để tránh kết quả quá chắc chắn
-    p = np.exp(logit - logit.max())
-    p /= p.sum()
+    f = dict(feats)
+    skipped = {}
+    if not demo:  # ảnh thật: sắc tố đặt về mức trung tính, bỏ các nhóm không đánh giá được từ ảnh mặt
+        for k in PIGMENT:
+            f[k] = CONTROL[k]
+        skipped = dict(PHOTO_SKIP)
+    x = scaler.transform([[f[k] for k in MODEL_FEATURES]])
+    logit = clf.decision_function(x)[0] / TEMPERATURE
     classes = list(clf.classes_)
-    probs = dict(zip(classes, map(float, p)))
-    top = max((c for c in classes if c != "control"), key=probs.get)
-    # Đóng góp của từng đặc trưng vào "nhóm gần nhất" so với đối chứng (logit khác biệt).
-    contrib = (clf.coef_[classes.index(top)] - clf.coef_[classes.index("control")]) * x[0]
-    contributions = []
-    for i in np.argsort(-np.abs(contrib))[:4]:
-        k = MODEL_FEATURES[i]
-        contributions.append(dict(feature=k, value=feats[k], control=CONTROL[k],
-                                  contrib=float(contrib[i]), z=(feats[k] - CONTROL[k]) / SD[k]))
-    pt = probs[top]
-    level = "thấp" if pt < 0.30 else "trung bình" if pt < 0.50 else "cao"
-    warnings = [f"“{FEATURE_INFO[k]}” lệch rất xa mẫu đối chứng – kiểm tra lại ảnh (nghiêng đầu, che mặt, thiếu sáng)."
-                for k in MODEL_FEATURES if abs((feats[k] - CONTROL[k]) / SD[k]) > 4]
-    return dict(probs=probs, top=top, level=level, contributions=contributions, warnings=warnings)
+    keep = [i for i, c in enumerate(classes) if c not in skipped]
+    p = np.exp(logit[keep] - logit[keep].max())
+    p /= p.sum()
+    probs = {classes[i]: float(v) for i, v in zip(keep, p)}
+    refs = {c: v for c, v in probs.items() if c != "control"}
+    best = max(refs, key=refs.get)
+    margin = refs[best] - probs["control"]
+
+    z = {k: (f[k] - CONTROL[k]) / SD[k] for k in MODEL_FEATURES}
+    n_ext = sum(abs(v) > 4 for v in z.values())
+    if reliability == "thấp" or n_ext >= 3:
+        status = "unreliable"
+    elif probs["control"] >= refs[best]:
+        status = "control"
+    elif margin < MARGIN_MIN:
+        status = "unclear"
+    else:
+        status = "leaning"
+    level = "thấp" if margin < LEVEL_CUTS[0] else "trung bình" if margin < LEVEL_CUTS[1] else "cao"
+    if reliability == "trung bình" and level != "thấp":  # ảnh chưa lý tưởng -> hạ một bậc
+        level = "thấp" if level == "trung bình" else "trung bình"
+
+    contrib = (clf.coef_[classes.index(best)] - clf.coef_[classes.index("control")]) * x[0]
+    contributions = [dict(feature=MODEL_FEATURES[i], value=f[MODEL_FEATURES[i]], control=CONTROL[MODEL_FEATURES[i]],
+                          contrib=float(contrib[i]), z=z[MODEL_FEATURES[i]])
+                     for i in np.argsort(-np.abs(contrib))[:4]]
+    pool = [k for k in MODEL_FEATURES if demo or k not in PIGMENT]
+    deviations = [dict(feature=k, value=f[k], control=CONTROL[k], z=z[k])
+                  for k in sorted(pool, key=lambda k: -abs(z[k]))[:4]]
+    warnings = [f"“{FEATURE_INFO[k]}” lệch rất xa mẫu đối chứng: kiểm tra lại ảnh (nghiêng đầu, che mặt, thiếu sáng)."
+                for k in pool if abs(z[k]) > 4]
+    return dict(probs=probs, skipped=skipped, best=best, status=status, level=level, margin=margin,
+                contributions=contributions, deviations=deviations, warnings=warnings, n_extreme=n_ext)

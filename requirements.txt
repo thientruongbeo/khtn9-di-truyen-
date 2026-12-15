@@ -2,5 +2,5 @@ streamlit>=1.40
 numpy>=1.24
 scikit-learn>=1.3
 Pillow>=10.0
-opencv-python-headless>=4.8
-mediapipe>=0.10
+# mediapipe tự kéo theo opencv-contrib-python; KHÔNG thêm opencv-python(-headless) để tránh xung đột cv2.
+mediapipe>=0.10.14
