@@ -1,57 +1,70 @@
-# Mô phỏng sàng lọc dấu hiệu hình thái khuôn mặt – KHTN 9
+# Mô phỏng sàng lọc hình thái khuôn mặt – KHTN 9 (Kết nối tri thức)
 
-> **Lưu ý quan trọng:** Đây là công cụ mô phỏng trực quan phục vụ học tập môn **Khoa học tự nhiên 9** (chủ đề *Đột biến nhiễm sắc thể* và *Di truyền học với con người*). Ứng dụng **không phải** công cụ chẩn đoán y khoa; mọi chỉ số chỉ phản ánh mức độ tương đồng toán học với các mẫu tham chiếu giả lập và hoàn toàn không thay thế cho xét nghiệm hay tư vấn chuyên môn.
+Công cụ học tập minh họa Bài 46 (Đột biến NST) và Bài 47 (Di truyền học với con người).
+**Không phải công cụ chẩn đoán y khoa.** Ảnh chỉ xử lý trong bộ nhớ, không lưu.
 
----
+## Chạy trên máy
+```bash
+python -m venv .venv
+.venv\Scripts\activate           # Mac/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+Chỉ cần cài một lần; các lần sau chỉ kích hoạt venv rồi `streamlit run app.py`. Chế độ **Demo** không cần ảnh thật.
 
-## 1. Mục tiêu và bối cảnh sử dụng
+## Cách hoạt động
+1. Ảnh → 20 điểm mốc bằng **MediaPipe Face Landmarker (Tasks API)** → xoay theo trục trán–cằm.
+2. 8 tỷ lệ hình học (+ 2 độ tương phản màu, chỉ dùng ở chế độ Demo).
+3. Kiểm tra chất lượng ảnh (cắt mặt, quay/nghiêng/cúi đầu, nhắm mắt, quá tối/sáng...) → **độ tin cậy phép đo**.
+4. Hồi quy logistic chấm điểm tương đồng. Kết quả có 4 trạng thái: đối chứng nổi trội / chưa đủ cơ sở /
+   hơi nghiêng về một nhóm / không đủ điều kiện so sánh.
+5. Ảnh thật **không chấm điểm** Turner và bạch tạng (dấu hiệu không nằm trên mặt hoặc phụ thuộc ánh sáng, màu da).
 
-Trong chương trình KHTN 9, học sinh tìm hiểu về các dạng đột biến cấu trúc, đột biến số lượng nhiễm sắc thể cũng như một số bệnh, tật di truyền ở người (như hội chứng Down, hội chứng Turner, hội chứng Cri-du-chat, tật hở khe môi – hàm, bệnh bạch tạng). Tuy nhiên, kiến thức sách giáo khoa thường dừng ở mức mô tả lý thuyết hoặc hình ảnh tĩnh.
+Mô hình nhận diện (`face_landmarker.task`, ~4 MB) được **tự tải về lần chạy đầu** vào một thư mục tạm có quyền ghi
+(thử lại tối đa 3 lần). Nếu máy chủ không có internet, tải tệp này từ trang MediaPipe Face Landmarker, đặt cạnh `app.py`
+và commit lên GitHub. Tệp hỏng sẽ bị bỏ qua và báo lỗi rõ. Có thể đổi nơi lưu hoặc địa chỉ tải bằng biến môi trường
+`KHTN9_MODEL_DIR` và `KHTN9_MODEL_URL`.
 
-Dự án này được xây dựng nhằm:
-- **Trực quan hóa kiến thức bài học:** Kết nối các khái niệm sinh học với các đặc điểm hình thái có thể quan sát hoặc đo lường trên khuôn mặt.
-- **Minh họa quy trình phân tích dữ liệu cơ bản:** Giúp người học hình dung cách máy tính xác định điểm mốc khuôn mặt, chuẩn hóa tỷ lệ hình học và so sánh với nhóm đối chứng.
-- **Phục vụ trình bày và tự học:** Hỗ trợ học sinh, giáo viên thao tác thử nghiệm ngay trên lớp hoặc tại nhà thông qua chế độ **Demo** mà không bắt buộc phải sử dụng ảnh người thật.
+## Đưa lên Streamlit Cloud
+1. Đẩy toàn bộ thư mục lên GitHub. Giữ `requirements.txt` và `packages.txt` ở thư mục gốc của repo
+   (`packages.txt` mỗi dòng một gói, không ghi chú), cùng `.streamlit/config.toml`.
+2. Trên Streamlit Cloud: **Create app** → chọn repo, nhánh, tệp `app.py`. Nên chọn cùng phiên bản Python với máy bạn
+   dùng để chạy thử (Python 3.11 trở lên).
+3. Khi sửa `requirements.txt` hoặc `packages.txt`, Streamlit Cloud thường tự cài lại sau khi bạn push. Nếu thấy thay đổi
+   chưa được áp dụng, vào **Manage app → Reboot app** để dựng lại. Sau khi reboot, nếu giao diện vẫn hiện kết quả cũ,
+   mở menu ⋮ của app và chọn **Clear cache**.
+4. Lớp học: thêm secret/biến môi trường `KHTN9_DEMO_ONLY = "1"` để tắt tải ảnh và camera.
 
----
+`packages.txt` cần có bốn gói: `libgl1`, `libegl1`, `libgles2`, `libglib2.0-0`. MediaPipe nạp các thư viện OpenGL/EGL
+khi khởi động, kể cả khi chạy bằng CPU, nên thiếu một trong số đó sẽ báo lỗi dạng
+`OSError: libEGL.so.1: cannot open shared object file`. Không thêm `opencv-python(-headless)` vào `requirements.txt`;
+`mediapipe` đã kéo theo OpenCV.
+Camera trình duyệt chỉ chạy trên HTTPS.
 
-## 2. Các tính năng chính của ứng dụng
+### Khi ảnh thật báo lỗi
+- Mở **Chẩn đoán kỹ thuật** ở thanh bên và bấm **Chạy kiểm tra bộ đo**. Công cụ thử lần lượt: thư viện hệ thống,
+  nạp MediaPipe, tải mô hình, khởi tạo bộ nhận diện, và cho biết bước nào chưa đạt.
+- Báo thiếu một tệp `.so`: thêm gói tương ứng vào `packages.txt` (ví dụ `libEGL.so.1` → `libegl1`,
+  `libGLESv2.so.2` → `libgles2`, `libGL.so.1` → `libgl1`), commit rồi Reboot app.
+- Đã thêm gói mà vẫn thiếu: mở nhật ký trong **Manage app** và tìm dòng bắt đầu bằng `E:` ở phần cài gói hệ thống.
+  Khi một gói không cài được, apt thường dừng và không cài gói nào.
+- Không tải được mô hình: kiểm tra máy chủ có truy cập internet, hoặc đặt sẵn `face_landmarker.task` cạnh `app.py`.
 
-Giao diện ứng dụng được chia thành 3 khu vực rõ ràng:
+## Chạy bằng Docker
+```bash
+docker build -t khtn9 .
+docker run -p 8501:8501 khtn9
+```
 
-1. **Sàng lọc mô phỏng:**
-   - **Chế độ Demo (ảnh tổng hợp):** Tự động dựng khuôn mặt minh họa theo từng nhóm tham chiếu; cho phép điều chỉnh *mức độ biểu hiện* và *biến thể ngẫu nhiên* để quan sát sự thay đổi của các chỉ số.
-   - **Chế độ ảnh thật (tải ảnh lên hoặc chụp bằng camera):** Xác định các điểm mốc trên khuôn mặt chính diện, kiểm tra điều kiện đầu vào (góc nghiêng, độ sáng, vùng mặt) và hiển thị mức độ tương đồng kèm giải thích các đặc trưng đóng góp nổi bật.
-2. **Tra cứu KHTN 9:**
-   - Hệ thống hóa các khái niệm nền tảng (bệnh di truyền, tật di truyền, đột biến cấu trúc NST, đột biến số lượng NST).
-   - Bảng tra cứu nhanh từng hội chứng/bệnh/tật gồm: cơ chế di truyền, biểu hiện hình thái – cơ thể, phạm vi mà công cụ có thể đo lường và những giới hạn không thể quan sát qua ảnh.
-3. **Giới hạn và lưu ý:**
-   - Trình bày minh bạch các ràng buộc về dữ liệu, sai số của mô hình mô phỏng và nguyên tắc tôn trọng quyền riêng tư.
+## Cấu trúc
+`app.py` (giao diện) · `vision_features.py` (điểm mốc, tỷ lệ, chất lượng ảnh, ảnh demo) ·
+`screening_model.py` (mẫu tham chiếu, huấn luyện, chấm điểm) · `khtn9_knowledge.py` (kiến thức, cảnh báo) ·
+`make_samples.py` (ảnh mẫu tổng hợp) · `Dockerfile`, `Procfile`, `packages.txt` (triển khai).
 
----
-
-## 3. Nguyên lý hoạt động tóm tắt
-
-1. **Nhận diện điểm mốc khuôn mặt:** Sử dụng thư viện thị giác máy tính (MediaPipe Face Landmarker) để xác định các vị trí đặc trưng trên khuôn mặt (trán, cằm, khóe mắt, khóe miệng, cánh mũi, gò má) và xoay chuẩn hóa theo trục dọc khuôn mặt.
-2. **Kiểm tra điều kiện ảnh đầu vào:** Đánh giá độ thẳng của khuôn mặt, trạng thái mở mắt/miệng, độ sáng và vùng bao khung hình nhằm hạn chế sai lệch do góc chụp hoặc thiếu sáng.
-3. **Tính toán tỷ lệ hình học:** Chuyển tọa độ các điểm mốc thành 8 tỷ lệ không phụ thuộc kích thước ảnh (khoảng cách hai mắt, độ xếch khe mắt, tỷ lệ rộng/cao khuôn mặt, độ cân xứng quanh trục giữa, tầng mặt dưới, độ rộng và độ hé miệng).
-4. **So sánh với nhóm tham chiếu:** Mô hình phân loại tuyến tính (Logistic Regression) đối chiếu bộ tỷ lệ đo được với nhóm đối chứng và các nhóm tham chiếu đã định nghĩa sẵn, từ đó đưa ra mức độ tương đồng kèm danh sách các đặc trưng ảnh hưởng nhiều nhất.
-
-*(Với ảnh người thật, ứng dụng tập trung vào các tỷ lệ hình học phù hợp và không chấm điểm những đặc điểm vốn phụ thuộc mạnh vào ánh sáng, màu da hoặc biểu hiện ngoài khuôn mặt).*
-
----
-
-## 4. Hướng dẫn cài đặt và chạy trên máy cá nhân (Local)
-
-### Yêu cầu hệ thống
-- Python phiên bản **3.10 – 3.12**
-- Kết nối Internet ở lần chạy đầu tiên (để tải tệp mô hình nhận diện khuôn mặt nếu chưa có sẵn trong thư mục dự án)
-
-### Các bước thực hiện
-1. **Tạo và kích hoạt môi trường ảo:**
-   ```bash
-   python -m venv .venv
-   # Trên Windows:
-   .venv\Scripts\activate
-   # Trên macOS / Linux:
-   source .venv/bin/activate
+## Giới hạn quan trọng
+- Mô hình học từ **dữ liệu tổng hợp**, chưa kiểm chứng trên ảnh thật; người bình thường vẫn có thể bị nghiêng nhầm
+  (mô phỏng: khoảng 4% khi độ phân tán đúng giả định, cao hơn nếu thực tế biến thiên lớn hơn).
+- Giá trị đối chứng lấy từ mô hình khuôn mặt chuẩn của MediaPipe, chưa hiệu chỉnh theo dân số hay lứa tuổi.
+- Ảnh demo được vẽ từ chính các giá trị tham chiếu nên chỉ kiểm tra đường xử lý.
+- Huấn luyện lại: `screening_model.train_from_csv("du_lieu.csv")` (cột `MODEL_FEATURES` + `label`), chỉ với dữ liệu có đồng ý và đã ẩn danh.
+  Mã huấn luyện tự chọn tham số điều chuẩn phù hợp với cả scikit-learn cũ (`C`) lẫn từ 1.10 (`alpha`), nên không phát sinh cảnh báo `FutureWarning`.

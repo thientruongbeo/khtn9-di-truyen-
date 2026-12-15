@@ -7,12 +7,20 @@ Không còn phương án dự phòng "khuôn mẫu ước lượng": nếu khôn
 """
 from __future__ import annotations
 
+import ctypes
+import importlib.metadata
 import math
+import os
+import platform
+import re
 import shutil
+import sys
 import tempfile
 import threading
+import time
 import urllib.request
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -54,12 +62,91 @@ METHOD = "MediaPipe Face Landmarker (Tasks API)"
 DEMO_METHOD = "Ảnh demo (điểm mốc đã biết, không dùng bộ nhận diện)"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
              "face_landmarker/float16/1/face_landmarker.task")
-LOCAL_MODEL = Path(__file__).with_name("face_landmarker.task")          # tùy chọn: đặt cạnh app.py
-CACHE_MODEL = Path(tempfile.gettempdir()) / "face_landmarker.task"      # nơi tự tải về
+MODEL_FILENAME = "face_landmarker.task"
+LOCAL_MODEL = Path(__file__).with_name(MODEL_FILENAME)                  # tùy chọn: đặt cạnh app.py
 
-_LOCK = threading.Lock()
+
+# --------------------------------------------------------------------------- trạng thái & chẩn đoán
+_LOCK = threading.Lock()         # bảo vệ bộ nhận diện (khởi tạo và nhận diện)
+_MODEL_LOCK = threading.Lock()   # bảo vệ việc tải mô hình
 _DETECTOR = None
-LAST_ERROR = None
+_MODEL_DIR = None                # thư mục ghi được đã chọn để lưu mô hình tải về
+_STATE = dict(last_error=None, last_stage=None, last_error_time=None, model_path=None)
+
+# Thư viện hệ thống mà MediaPipe (libmediapipe.so) và OpenCV nạp khi khởi động: tên tệp -> gói apt (Debian/Ubuntu).
+# MediaPipe nạp libEGL/libGLESv2 ngay cả khi chạy bằng CPU, nên thiếu chúng sẽ báo OSError từ lúc khởi tạo.
+SYSTEM_LIBS = {
+    "libEGL.so.1": "libegl1",
+    "libGLESv2.so.2": "libgles2",
+    "libGL.so.1": "libgl1",
+    "libglib-2.0.so.0": "libglib2.0-0",
+    "libgthread-2.0.so.0": "libglib2.0-0",
+}
+_OTHER_LIB_PACKAGES = {"libSM.so.6": "libsm6", "libXext.so.6": "libxext6",
+                       "libXrender.so.1": "libxrender1", "libgomp.so.1": "libgomp1"}
+_MISSING_SO = re.compile(r"(lib[\w+.\-]+?\.so(?:\.\d+)*)\s*:\s*cannot open shared object file")
+
+
+class BackendError(RuntimeError):
+    """Lỗi của bộ đo, kèm tên giai đoạn bị lỗi để hiển thị và chẩn đoán."""
+
+    def __init__(self, stage: str, exc: BaseException):
+        super().__init__(f"{type(exc).__name__}: {exc}")
+        self.stage = stage
+
+
+def _record_error(stage: str, message: str) -> str:
+    _STATE.update(last_error=message, last_stage=stage,
+                  last_error_time=datetime.now(timezone.utc).strftime("%H:%M:%S %d/%m/%Y (UTC)"))
+    return message
+
+
+def _clear_error():
+    _STATE.update(last_error=None, last_stage=None, last_error_time=None)
+
+
+def missing_library(err):
+    """Từ thông báo lỗi nạp thư viện, trả về (tên tệp .so, gói apt hoặc None); không khớp thì trả None."""
+    m = _MISSING_SO.search(err or "")
+    if not m:
+        return None
+    so = m.group(1)
+    return so, SYSTEM_LIBS.get(so) or _OTHER_LIB_PACKAGES.get(so)
+
+
+def explain_error(err):
+    """Diễn giải lỗi kỹ thuật thành hướng dẫn tiếng Việt dễ hiểu; trả None nếu không nhận ra."""
+    if not err:
+        return None
+    miss = missing_library(err)
+    if miss:
+        so, pkg = miss
+        if pkg:
+            return (f"Máy chủ thiếu thư viện hệ thống {so}. Tệp packages.txt (đặt ở thư mục gốc của repo, mỗi dòng một gói) "
+                    f"cần có dòng “{pkg}”. Sau khi commit, hãy Reboot app. Nếu vẫn lỗi, mở nhật ký (Manage app) và tìm dòng "
+                    "bắt đầu bằng “E:” ở phần cài gói hệ thống: khi một gói không cài được, apt thường dừng và không gói nào được cài.")
+        return (f"Máy chủ thiếu thư viện hệ thống {so} nhưng chưa rõ gói apt tương ứng. Hãy tra tên tệp này trên "
+                "packages.debian.org, thêm gói chứa nó vào packages.txt rồi Reboot app.")
+    if "ModuleNotFound" in err or "No module" in err:
+        return "Chưa cài đủ thư viện Python (mediapipe?): kiểm tra requirements.txt rồi Reboot app."
+    if "face_landmarker" in err or "mô hình" in err:
+        return ("Không lấy được mô hình nhận diện: máy chủ có thể không truy cập được internet. Hãy đặt tệp "
+                "face_landmarker.task hợp lệ (khoảng 4 MB) cạnh app.py rồi commit (xem README).")
+    return None
+
+
+def check_system_libs() -> dict:
+    """Thử nạp từng thư viện hệ thống cần thiết (chỉ có nghĩa trên Linux)."""
+    if not sys.platform.startswith("linux"):
+        return {"ghi chú": "chỉ kiểm tra trên Linux"}
+    out = {}
+    for so, pkg in SYSTEM_LIBS.items():
+        try:
+            ctypes.CDLL(so)
+            out[so] = "có"
+        except OSError:
+            out[so] = f"THIẾU (gói apt: {pkg})"
+    return out
 
 
 # --------------------------------------------------------------------------- mô hình & bộ phát hiện
@@ -70,60 +157,220 @@ def _valid_model(p: Path) -> bool:
         return False
 
 
-def ensure_model() -> Path:
-    for p in (LOCAL_MODEL, CACHE_MODEL):
-        if _valid_model(p):
-            return p
-    part = CACHE_MODEL.with_suffix(".part")
+def _candidate_dirs() -> list:
+    """Các thư mục có thể lưu mô hình tải về, theo thứ tự ưu tiên (thư mục tạm trước)."""
+    dirs = []
+    if os.getenv("KHTN9_MODEL_DIR"):
+        dirs.append(Path(os.environ["KHTN9_MODEL_DIR"]))
+    dirs.append(Path(tempfile.gettempdir()))
     try:
-        with urllib.request.urlopen(MODEL_URL, timeout=60) as r, open(part, "wb") as fh:
-            shutil.copyfileobj(r, fh)
-        if not _valid_model(part):
-            raise RuntimeError("tệp tải về không phải mô hình .task hợp lệ")
-        part.replace(CACHE_MODEL)
-        return CACHE_MODEL
-    except Exception as e:
+        dirs.append(Path.home() / ".cache" / "khtn9")
+    except RuntimeError:
+        pass
+    dirs.append(Path(__file__).resolve().parent)
+    return dirs
+
+
+def _writable_dir() -> Path:
+    global _MODEL_DIR
+    if _MODEL_DIR is not None:
+        return _MODEL_DIR
+    dirs = _candidate_dirs()
+    for d in dirs:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=d):  # thử ghi thật sự
+                pass
+            _MODEL_DIR = d
+            return d
+        except OSError:
+            continue
+    raise RuntimeError("không có thư mục nào ghi được để lưu mô hình (đã thử: " + ", ".join(map(str, dirs)) + ")")
+
+
+def _find_model():
+    """Trả về (đường dẫn, nguồn) của mô hình hợp lệ đã có sẵn, hoặc (None, None)."""
+    if _valid_model(LOCAL_MODEL):
+        return LOCAL_MODEL, "thư mục dự án"
+    for d in ([_MODEL_DIR] if _MODEL_DIR else []) + _candidate_dirs():
+        p = d / MODEL_FILENAME
+        if _valid_model(p):
+            return p, "đã tải (tạm)"
+    return None, None
+
+
+def ensure_model() -> Path:
+    """Đảm bảo có tệp face_landmarker.task hợp lệ: ưu tiên tệp trong dự án, sau đó tệp đã tải, cuối cùng tải mới
+    (tối đa 3 lần) vào thư mục tạm ghi được. Có thể đổi nguồn/thư mục bằng KHTN9_MODEL_URL, KHTN9_MODEL_DIR."""
+    with _MODEL_LOCK:
+        found, _ = _find_model()
+        if found:
+            _STATE["model_path"] = str(found)
+            return found
+        url = os.getenv("KHTN9_MODEL_URL", MODEL_URL)
+        last_exc = None
+        try:
+            target = _writable_dir() / MODEL_FILENAME
+            for attempt in range(1, 4):
+                tmp = None
+                try:
+                    fd, tmp = tempfile.mkstemp(dir=target.parent, suffix=".part")
+                    os.close(fd)
+                    req = urllib.request.Request(url, headers={"User-Agent": "khtn9-face-demo/1.0"})
+                    with urllib.request.urlopen(req, timeout=45) as r, open(tmp, "wb") as fh:
+                        shutil.copyfileobj(r, fh)
+                    if not _valid_model(Path(tmp)):
+                        raise RuntimeError("tệp tải về không phải mô hình .task hợp lệ (sai kích thước hoặc định dạng)")
+                    os.replace(tmp, target)
+                    _STATE["model_path"] = str(target)
+                    return target
+                except Exception as e:
+                    last_exc = e
+                    if tmp and os.path.exists(tmp):
+                        try:
+                            os.remove(tmp)
+                        except OSError:
+                            pass
+                    if attempt < 3:
+                        time.sleep(1.5 * attempt)
+        except Exception as e:  # không chọn được thư mục ghi
+            last_exc = e
         bad = " Tệp face_landmarker.task trong thư mục dự án có nhưng bị hỏng." if LOCAL_MODEL.exists() else ""
-        raise RuntimeError(f"Không có mô hình face_landmarker.task hợp lệ (tự tải về thất bại: {e}).{bad} "
-                           "Hãy tải tệp từ trang MediaPipe Face Landmarker và đặt cạnh app.py.") from e
+        raise RuntimeError(f"Không có mô hình face_landmarker.task hợp lệ (tự tải về thất bại: {last_exc}).{bad} "
+                           "Hãy tải tệp từ trang MediaPipe Face Landmarker và đặt cạnh app.py.") from last_exc
+
+
+def _import_mediapipe():
+    try:
+        import mediapipe as mp
+        from mediapipe.tasks import python as mpt
+        from mediapipe.tasks.python import vision
+    except Exception as e:  # OSError khi thiếu libEGL/libGL..., ImportError khi chưa cài
+        raise BackendError("nạp thư viện", e) from e
+    return mp, mpt, vision
+
+
+def _base_options(mpt, model_bytes):
+    # Chạy bằng CPU một cách tường minh (máy chủ không có GPU). Bản MediaPipe cũ không có tham số này thì bỏ qua.
+    try:
+        return mpt.BaseOptions(model_asset_buffer=model_bytes, delegate=mpt.BaseOptions.Delegate.CPU)
+    except (AttributeError, TypeError):
+        return mpt.BaseOptions(model_asset_buffer=model_bytes)
 
 
 def _get_detector():
     global _DETECTOR
-    if _DETECTOR is None:
-        from mediapipe.tasks import python as mpt
-        from mediapipe.tasks.python import vision
+    if _DETECTOR is not None:
+        return _DETECTOR
+    _, mpt, vision = _import_mediapipe()
+    try:
+        # Nạp bằng bộ đệm (không dùng đường dẫn) để không lỗi với đường dẫn có dấu tiếng Việt trên Windows.
+        model_bytes = ensure_model().read_bytes()
+    except Exception as e:
+        raise BackendError("tải mô hình", e) from e
+    try:
         opts = vision.FaceLandmarkerOptions(
-            # Nạp bằng bộ đệm (không dùng đường dẫn) để không lỗi với đường dẫn có dấu tiếng Việt trên Windows.
-            base_options=mpt.BaseOptions(model_asset_buffer=ensure_model().read_bytes()),
+            base_options=_base_options(mpt, model_bytes),
             num_faces=2, min_face_detection_confidence=0.5, min_face_presence_confidence=0.5)
         _DETECTOR = vision.FaceLandmarker.create_from_options(opts)
+    except Exception as e:
+        raise BackendError("khởi tạo bộ nhận diện", e) from e
     return _DETECTOR
 
 
 def backend_status() -> dict:
+    """Trạng thái hiện tại của bộ đo (dùng cho mục Chẩn đoán kỹ thuật)."""
     try:
-        import mediapipe as mp
-        ver = mp.__version__
+        ver = importlib.metadata.version("mediapipe")
     except Exception as e:
-        ver = f"LỖI import: {type(e).__name__}: {e}"
-    return {"mediapipe": ver, "mô hình trong thư mục dự án": _valid_model(LOCAL_MODEL) if LOCAL_MODEL.exists() else "không có",
-            "mô hình đã tải (tạm)": _valid_model(CACHE_MODEL), "lỗi gần nhất": LAST_ERROR}
+        ver = f"không tìm thấy gói mediapipe ({type(e).__name__})"
+    if not LOCAL_MODEL.exists():
+        local = "không có"
+    else:
+        local = "hợp lệ" if _valid_model(LOCAL_MODEL) else "CÓ NHƯNG BỊ HỎNG"
+    cached = any(_valid_model(d / MODEL_FILENAME) for d in ([_MODEL_DIR] if _MODEL_DIR else []) + _candidate_dirs())
+    return {
+        "mediapipe": ver,
+        "python": platform.python_version(),
+        "hệ điều hành": platform.platform(),
+        "thư viện hệ thống": check_system_libs(),
+        "mô hình trong thư mục dự án": local,
+        "mô hình đã tải (tạm)": cached,
+        "thư mục lưu mô hình tạm": str(_MODEL_DIR) if _MODEL_DIR else "chưa chọn",
+        "mô hình đang dùng": _STATE["model_path"],
+        "bộ nhận diện": "sẵn sàng" if _DETECTOR is not None else "chưa khởi tạo",
+        "giai đoạn lỗi gần nhất": _STATE["last_stage"],
+        "lỗi gần nhất": _STATE["last_error"],
+        "thời điểm lỗi gần nhất": _STATE["last_error_time"],
+    }
+
+
+def run_self_check() -> list:
+    """Chạy lần lượt từng bước khởi động bộ đo; trả về danh sách (tên bước, đạt?, chi tiết). Không dừng ở lỗi đầu tiên."""
+    steps = []
+    libs = check_system_libs()
+    missing = [f"{k}: {v}" for k, v in libs.items() if str(v).startswith("THIẾU")]
+    steps.append(("Thư viện hệ thống", not missing, "; ".join(missing) if missing else "đủ"))
+
+    import_ok = True
+    try:
+        _import_mediapipe()
+        try:
+            ver = importlib.metadata.version("mediapipe")
+        except Exception:
+            ver = "?"
+        steps.append(("Nạp MediaPipe", True, f"phiên bản {ver}"))
+    except BackendError as e:
+        import_ok = False
+        _record_error(e.stage, str(e))
+        steps.append(("Nạp MediaPipe", False, str(e)))
+
+    model_ok = True
+    try:
+        p = ensure_model()
+        steps.append(("Mô hình face_landmarker.task", True, f"{p} ({p.stat().st_size / 1e6:.1f} MB)"))
+    except Exception as e:
+        model_ok = False
+        _record_error("tải mô hình", f"{type(e).__name__}: {e}")
+        steps.append(("Mô hình face_landmarker.task", False, f"{type(e).__name__}: {e}"))
+
+    if import_ok and model_ok:
+        try:
+            with _LOCK:
+                _get_detector()
+            steps.append(("Khởi tạo bộ nhận diện", True, "sẵn sàng"))
+        except BackendError as e:
+            _record_error(e.stage, str(e))
+            steps.append(("Khởi tạo bộ nhận diện", False, str(e)))
+    else:
+        steps.append(("Khởi tạo bộ nhận diện", False, "bỏ qua vì bước trước bị lỗi"))
+    if all(ok for _, ok, _ in steps):
+        _clear_error()
+    return steps
 
 
 def detect_landmarks(img: Image.Image):
-    """Trả về (điểm mốc | None, info). info['method'] luôn cho biết phương pháp thực sự đã chạy."""
-    global LAST_ERROR
+    """Trả về (điểm mốc | None, info). info['method'] luôn cho biết phương pháp thực sự đã chạy;
+    khi lỗi, info['error'] là thông báo lỗi thật và info['stage'] là giai đoạn bị lỗi."""
+    global _DETECTOR
     arr = np.ascontiguousarray(np.asarray(img.convert("RGB")))
     h, w = arr.shape[:2]
     try:
-        import mediapipe as mp
+        mp, _, _ = _import_mediapipe()
         with _LOCK:
-            res = _get_detector().detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=arr))
-        LAST_ERROR = None
-    except Exception as e:  # báo rõ lỗi thật, KHÔNG âm thầm đổi sang phương án khác
-        LAST_ERROR = f"{type(e).__name__}: {e}"
-        return None, dict(method="MediaPipe bị lỗi", error=LAST_ERROR, n_faces=0)
+            detector = _get_detector()
+            try:
+                res = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=arr))
+            except Exception as e:
+                _DETECTOR = None  # lần sau tạo lại bộ nhận diện thay vì dùng một bộ có thể đã hỏng
+                raise BackendError("nhận diện ảnh", e) from e
+    except BackendError as e:  # báo rõ lỗi thật, KHÔNG âm thầm đổi sang phương án khác
+        msg = _record_error(e.stage, str(e))
+        return None, dict(method="MediaPipe bị lỗi", error=msg, stage=e.stage, n_faces=0)
+    except Exception as e:
+        msg = _record_error("không rõ", f"{type(e).__name__}: {e}")
+        return None, dict(method="MediaPipe bị lỗi", error=msg, stage="không rõ", n_faces=0)
+    _clear_error()
     faces = res.face_landmarks or []
     if not faces:
         return None, dict(method=METHOD, error=None, n_faces=0)
@@ -263,11 +510,12 @@ def extract_features(img, lm=None):
     else:
         lm, info = detect_landmarks(img)
         if lm is None:
-            return dict(ok=False, method=info["method"], error=info.get("error"), n_faces=info.get("n_faces", 0))
+            return dict(ok=False, method=info["method"], error=info.get("error"), stage=info.get("stage"),
+                        n_faces=info.get("n_faces", 0))
     try:
         f, fw, fh = geometry_features(lm)
     except ValueError as e:
-        return dict(ok=False, method=info["method"], error=str(e), n_faces=info.get("n_faces", 1))
+        return dict(ok=False, method=info["method"], error=str(e), stage=None, n_faces=info.get("n_faces", 1))
     col, notes = color_features(img, lm, fw, fh)
     feats = {**f, **col}
     rel, issues = assess_quality(img.size, lm, feats, info)

@@ -73,10 +73,21 @@ def synth_dataset(n=400, seed=7, spread=1.2):
     return X, np.array(y)
 
 
+# Độ mạnh điều chuẩn L2. scikit-learn < 1.10 gọi tham số này là C; từ 1.10 dùng alpha = 1/C và đánh dấu C là
+# "deprecated" (gây FutureWarning). Hai cách viết cho cùng một mô hình nên chọn theo phiên bản đang cài.
+C_REG = 0.5
+
+
+def _make_classifier():
+    if "alpha" in LogisticRegression().get_params():  # scikit-learn >= 1.10
+        return LogisticRegression(alpha=1.0 / C_REG, max_iter=1000)
+    return LogisticRegression(C=C_REG, max_iter=1000)
+
+
 def train(X=None, y=None):
     if X is None:
         X, y = synth_dataset()
-    return make_pipeline(StandardScaler(), LogisticRegression(C=0.5, max_iter=1000)).fit(X, y)
+    return make_pipeline(StandardScaler(), _make_classifier()).fit(X, y)
 
 
 def train_from_csv(path):

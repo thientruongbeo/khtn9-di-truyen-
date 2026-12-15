@@ -8,8 +8,8 @@ from PIL import Image
 
 from khtn9_knowledge import CONCEPTS, CONDITIONS, DISCLAIMER, KARYOTYPE, LIMITS, NEXT_STEPS
 from screening_model import CONTROL, GROUPS, demo_features, screen, train
-from vision_features import (FEATURE_INFO, MODEL_FEATURES, backend_status, draw_overlay,
-                             extract_features, prepare_image, render_demo)
+from vision_features import (FEATURE_INFO, MODEL_FEATURES, backend_status, draw_overlay, explain_error,
+                             extract_features, prepare_image, render_demo, run_self_check)
 
 st.set_page_config(page_title="Mô phỏng sàng lọc hình thái · KHTN 9", page_icon="🧬", layout="wide")
 
@@ -43,9 +43,6 @@ border-radius:999px;padding:.1rem .7rem;font-size:.82rem;margin-right:.35rem;}
 .stTabs [aria-selected="true"]{color:var(--primary);}
 .stButton>button{border-radius:10px;}
 </style>"""
-st.markdown(CSS, unsafe_allow_html=True)
-
-
 st.markdown(CSS, unsafe_allow_html=True)
 
 # Trên máy chủ công khai, đặt biến môi trường KHTN9_DEMO_ONLY=1 để tắt tải ảnh/camera (chỉ dùng ảnh demo).
@@ -83,19 +80,18 @@ def feature_card(title, items, leaning=False):
 
 
 def show_failure(r):
-    err = r.get("error")
+    err, stage = r.get("error"), r.get("stage")
     st.markdown(f'<span class="tag low">Phương pháp: {r["method"]}</span>', unsafe_allow_html=True)
-    if err:
+    if stage:  # bộ đo MediaPipe không chạy được (thiếu thư viện hệ thống, không có mô hình, ...)
         st.error("Không chạy được bộ đo điểm mốc MediaPipe, nên ứng dụng KHÔNG đưa ra kết quả "
-                 "(ứng dụng không dùng khuôn mẫu ước lượng thay thế vì sẽ cho kết quả sai).")
+                 "(ứng dụng không dùng khuôn mẫu ước lượng thay thế vì sẽ cho kết quả sai). "
+                 f"Giai đoạn bị lỗi: {stage}.")
         st.code(err)
-        hint = ("Thiếu thư viện hệ thống cho OpenCV: kiểm tra packages.txt (libgl1, libglib2.0-0) rồi Reboot app."
-                if ("libGL" in err or "libglib" in err) else
-                "Chưa cài mediapipe: kiểm tra requirements.txt rồi Reboot app."
-                if ("ModuleNotFound" in err or "No module" in err) else
-                "Không lấy được mô hình nhận diện: đặt tệp face_landmarker.task hợp lệ cạnh app.py (xem README)."
-                if ("face_landmarker" in err or "mô hình" in err) else "Mở mục Chẩn đoán kỹ thuật ở thanh bên để xem chi tiết.")
+        hint = explain_error(err) or ("Mở mục Chẩn đoán kỹ thuật ở thanh bên và bấm “Chạy kiểm tra bộ đo” "
+                                      "để xem từng bước bị lỗi ở đâu.")
         st.markdown(f'<div class="note">{hint}</div>', unsafe_allow_html=True)
+    elif err:  # có khuôn mặt nhưng điểm mốc không dùng được để tính tỷ lệ
+        st.warning(f"{err} Hãy chụp lại ảnh chính diện, thấy rõ cả khuôn mặt.")
     else:
         st.markdown('<div class="note">Không tìm thấy khuôn mặt người thật trong ảnh. Hãy dùng ảnh chính diện, đủ sáng, '
                     'thấy rõ cả khuôn mặt. Ảnh hoạt hình/nhân vật 3D không phù hợp.</div>', unsafe_allow_html=True)
@@ -175,8 +171,7 @@ with st.sidebar:
     st.markdown(f'<div class="note">{DISCLAIMER}</div>', unsafe_allow_html=True)
     st.caption("Ảnh chỉ được xử lý tạm trong bộ nhớ của máy chủ chạy ứng dụng "
                "(khi chạy cục bộ là máy của bạn) và không được lưu lại.")
-    with st.expander("Chẩn đoán kỹ thuật"):
-        st.json(backend_status())
+    diag_slot = st.container()  # điền ở cuối script để phản ánh cả lỗi xảy ra ở lần phân tích hiện tại
 
 tab1, tab2, tab3 = st.tabs(["Sàng lọc mô phỏng", "Tra cứu KHTN 9", "Giới hạn và lưu ý"])
 
@@ -229,3 +224,19 @@ with tab3:
     st.markdown(f'<div class="note">{DISCLAIMER}</div>', unsafe_allow_html=True)
     st.markdown('<div class="card"><h4>Giới hạn của mô phỏng</h4><ul>'
                 + "".join(f"<li>{x}</li>" for x in LIMITS) + "</ul></div>", unsafe_allow_html=True)
+
+# --------------------------------------------------------------------------- chẩn đoán kỹ thuật (thanh bên)
+# Vẽ sau cùng để trạng thái phản ánh cả lỗi vừa xảy ra khi nhận diện ảnh ở phía trên.
+def render_diagnostics():
+    if st.button("Chạy kiểm tra bộ đo",
+                 help="Thử lần lượt: thư viện hệ thống, nạp MediaPipe, tải mô hình, khởi tạo bộ nhận diện."):
+        with st.spinner("Đang kiểm tra (lần đầu có thể mất vài chục giây để tải mô hình)..."):
+            st.session_state["self_check"] = run_self_check()
+    for step, ok, detail in st.session_state.get("self_check", []):
+        (st.success if ok else st.error)(f"{step}: {detail}")
+    st.json(backend_status())
+
+
+with diag_slot:
+    with st.expander("Chẩn đoán kỹ thuật"):
+        render_diagnostics()
